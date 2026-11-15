@@ -88,6 +88,19 @@ def main() -> None:
         item["count_matches_declaration"] = (
             item["declared_count"] == item["imported_count"]
         )
+        # A live chat.db is a rolling source: its declared count is the Mac's
+        # current message count, and the archive deliberately keeps rows the
+        # Mac later deletes (their checkpoints stay in historical/). More
+        # imported rows than the Mac now holds is retention, not corruption.
+        # Fewer would mean unimported messages and still fails.
+        if (
+            item["backup_type"] == "imessage-chatdb"
+            and item["imported_count"] > item["declared_count"]
+        ):
+            item["retained_after_source_removal"] = (
+                item["imported_count"] - item["declared_count"]
+            )
+            item["count_matches_declaration"] = True
         sources.append(item)
 
     json_columns = {
