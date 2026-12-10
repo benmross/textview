@@ -74,6 +74,8 @@ python3 tools/backfill_attachments.py "$NEW" \
   --root "$SOURCE_ARCHIVE/supplemental-attachments/PixelMessages" \
   --immich-map "/usr/src/app/upload=/mnt/medialibrary/photos" || { LOG "attachment backfill FAILED"; exit 1; }
 
+LOG "=== 6b/10 reapplying attachments the owner deleted ==="
+python3 tools/purge_media.py reapply --db "$NEW" || { LOG "purge reapply FAILED"; exit 1; }
 LOG "=== 7/10 annotating media container types ==="
 python3 tools/annotate_media.py "$NEW" || { LOG "media annotation FAILED"; exit 1; }
 

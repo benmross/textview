@@ -1,0 +1,11 @@
+[Unit]
+Description=Permanently delete attachments queued for deletion in TextView
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/textview
+ExecStart=/usr/bin/python3 %h/Documents/textview/tools/purge_media.py run
+Nice=5
+IOSchedulingClass=best-effort
+TimeoutStartSec=infinity
+MemoryMax=2G

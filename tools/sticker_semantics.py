@@ -118,6 +118,13 @@ def is_animated_sticker(content_type, filename) -> bool:
 
 def insert_sticker_event(db, event: dict) -> None:
     """Upsert an event, preferring richer Mac placement data over exports."""
+    if event.get("part_id") is not None and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_parts'"
+    ).fetchone() and db.execute(
+        "SELECT 1 FROM purged_parts WHERE part_id=?", (event["part_id"],)
+    ).fetchone():
+        # The owner deleted this sticker's image; its event stays deleted too.
+        return
     metadata = event.get("metadata_json", {})
     if not isinstance(metadata, str):
         metadata = json.dumps(metadata, separators=(",", ":"), sort_keys=True)

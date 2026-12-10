@@ -1,6 +1,7 @@
 # TextView Architecture
 
-TextView is a unified, read-only message viewer. It presents every available
+TextView is a unified message viewer. Its one write path is permanent
+attachment deletion, described at the end of this file. It presents every available
 SMS, MMS, RCS, and iMessage source through one normalized model while retaining
 the original source occurrences for auditability.
 
@@ -125,3 +126,39 @@ When adding a source or message type:
 5. update both the full rebuild and incremental path;
 6. rebuild the app index and all required derivatives before publication;
 7. run the checks in `OPERATIONS.md` and update `IMPORT_REPORT.md`.
+
+## Attachment deletion
+
+The web process never writes the archive. Deleting an attachment is split
+into a request and a purge:
+
+1. The viewer posts media IDs to `POST /api/purge`. The request needs a JSON
+   body and an `X-TextView-Purge` header, which forces a CORS preflight that
+   the server never approves, so another website cannot trigger it. The
+   server records each content hash in `purge-queue.db`, the only database it
+   writes, hides those hashes from every API response at once, sends
+   `Clear-Site-Data: "cache"` so the browser drops cached thumbnails, and
+   starts `textview-purge.service`.
+2. `tools/purge_media.py run` takes `.writer.lock` (the hourly sync takes the
+   same lock) and first writes the hashes and rebuild-stable part identities
+   to `purged-media.json`. Every importer reads that registry and refuses to
+   store a purged hash, so an interrupted purge or a device that still has
+   the file cannot bring it back.
+3. It removes the bytes from the live database and every database copy it
+   finds, with `secure_delete` and a free-page scrub so no page image survives
+   in the file. Parts stay as provenance with `media_id` NULL and a row in
+   `purged_parts`; a message left with no content becomes `hidden`.
+4. It deletes derivatives and the Mac mirror's copy (adding an rsync exclude),
+   publishes a new app index, then removes the attachment from the source
+   archive: attachment files, base64 payloads inside the XML exports (the part
+   keeps its other attributes with `data=""`) and BlueBubbles blobs (replaced
+   by empty blobs so indexes stay valid). Deleted files and removed spans are
+   overwritten before they are released.
+5. Without the lock, it sweeps the configured roots for byte-identical files
+   and deletes them, except inside a photo library that keeps its own
+   database (a folder tree marked `.immich`), which it reports instead.
+
+Matching is always by SHA-256 of the bytes, so the same file in another
+conversation is deleted too. Copies on other devices and cloud services are
+outside the machine and are listed in the report.
+

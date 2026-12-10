@@ -13,6 +13,9 @@ history in one timeline backed by `messages.db`. It provides:
   videos, audio, files, or all types;
 - a fullscreen attachment carousel with swipe, arrow-key, and on-screen
   navigation plus an exact "Show in conversation" jump;
+- permanent deletion of attachments, one at a time from the fullscreen viewer
+  or many at once with **Select** in a gallery, removing every copy TextView
+  and its source archive hold (see "Deleting attachments" in OPERATIONS.md);
 - reactions rendered from the canonical `messages.db.reaction_events` table,
   covering Android fallback formats and native iMessage reactions;
 - native iMessage replies, available edit histories, app-message cards,

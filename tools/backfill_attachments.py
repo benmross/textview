@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, sqlite3, sys
 
 from attachment_resolution import choose_fallback
+from purge_registry import ensure_schema as ensure_purge_schema, purged_hashes
 
 def main():
     ap = argparse.ArgumentParser()
@@ -22,11 +23,14 @@ def main():
     a = ap.parse_args()
 
     db = sqlite3.connect(a.database)
+    ensure_purge_schema(db)
+    purged = purged_hashes()
     missing = db.execute(
         """select mp.id, mp.filename, mp.metadata_json
              from message_parts mp join messages m on m.id=mp.message_id
             where mp.media_id is null and mp.filename is not null
-              and m.transport='imessage'""").fetchall()
+              and m.transport='imessage'
+              and mp.id not in (select part_id from purged_parts)""").fetchall()
     want = {}
     for pid, fn, mj in missing:
         ext = (fn.rsplit(".", 1)[-1] if "." in fn else "").lower()
@@ -94,6 +98,9 @@ def main():
                 skipped += 1
                 continue
             sha = hashlib.sha256(data).hexdigest()
+            if sha in purged:
+                skipped += 1
+                continue
             r = db.execute(
                 "select id from media where encoded_sha256=? or content_sha256=? "
                 "order by id limit 1", (sha, sha)

@@ -18,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 from local_overrides import OWNER_PHONE, SMS_ADDRESS_OVERRIDES
+from purge_registry import purged_hashes
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -265,6 +266,7 @@ class Importer:
         self.db = db
         self.participant_cache: dict[str, int] = {}
         self.media_cache: dict[str, int] = {}
+        self.purged = purged_hashes()
         self.stats = Counter()
 
     def participant(self, address: str | None, name: str | None = None) -> int:
@@ -297,6 +299,8 @@ class Importer:
         for i in range(start, end, 8 * 1024 * 1024):
             encoded.update(mm[i:min(i + 8 * 1024 * 1024, end)])
         encoded_hash = encoded.hexdigest()
+        if encoded_hash in self.purged:
+            return None, None
         if encoded_hash in self.media_cache:
             self.stats["media_reuses"] += 1
             media_id = self.media_cache[encoded_hash]
@@ -341,6 +345,10 @@ class Importer:
         finally:
             blob.close()
         content_hash = digest.hexdigest()
+        if content_hash in self.purged:
+            # The owner deleted this attachment; another copy must not restore it.
+            self.db.execute("DELETE FROM media WHERE id=?", (media_id,))
+            return None, None
         try:
             self.db.execute(
                 "UPDATE media SET content_sha256=? WHERE id=?", (content_hash, media_id)

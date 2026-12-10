@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSnapshot } from "./lib/database-snapshot.mjs";
+import { PurgeQueue } from "./lib/purge-queue.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(root, "public");
@@ -27,6 +28,31 @@ mkdirSync(audioDir, { recursive: true });
 mkdirSync(stickerDir, { recursive: true });
 
 const databases = new DatabaseSnapshot(archivePath, indexPath);
+const purgeQueue = new PurgeQueue(
+  process.env.TEXTVIEW_PURGE_QUEUE || join(root, "purge-queue.db"),
+);
+// Starting the purge is delegated to a separate unit so the deletion
+// survives a restart of this server. Override for development or tests.
+const purgeTrigger = (process.env.TEXTVIEW_PURGE_TRIGGER ||
+  "systemctl --user start --no-block textview-purge.service").split(" ").filter(Boolean);
+
+function startPurge() {
+  if (process.env.TEXTVIEW_PURGE_TRIGGER === "none") return;
+  const [command, ...args] = purgeTrigger;
+  const child = spawn(command, args, { stdio: "ignore", detached: true });
+  child.on("error", (error) => console.error(`Could not start the purge: ${error.message}`));
+  child.unref();
+}
+
+// Attachments queued for deletion disappear from every response at once,
+// before the purge job has removed their bytes.
+const isDeleted = (hash) => Boolean(hash) && purgeQueue.hashes().has(hash);
+
+function hasPurgedParts() {
+  return Boolean(databases.archive.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='purged_parts'"
+  ).get());
+}
 
 const json = (res, value, status = 200, headers = {}) => {
   const body = JSON.stringify(value);
@@ -65,7 +91,7 @@ function sticker(mediaId, res) {
     `SELECT m.content_sha256 FROM sticker_events s
      JOIN media m ON m.id=s.media_id WHERE s.media_id=? LIMIT 1`
   ).get(mediaId);
-  if (!info) return fail(res, 404, "Sticker not found");
+  if (!info || isDeleted(info.content_sha256)) return fail(res, 404, "Sticker not found");
   const path = join(stickerDir, `${info.content_sha256}.webp`);
   if (!existsSync(path) || !statSync(path).size) {
     return fail(res, 404, "Browser-compatible sticker has not been prebuilt");
@@ -77,7 +103,7 @@ function browserAudio(mediaId, req, res) {
   const info = databases.appIndex.prepare(
     "SELECT content_sha256 FROM attachments WHERE media_id=? AND category='audio' LIMIT 1"
   ).get(mediaId);
-  if (!info) return fail(res, 404, "Audio not found");
+  if (!info || isDeleted(info.content_sha256)) return fail(res, 404, "Audio not found");
   const path = join(audioDir, `${info.content_sha256}.webm`);
   if (!existsSync(path) || !statSync(path).size) {
     return fail(res, 404, "Browser-compatible audio has not been prebuilt");
@@ -117,7 +143,7 @@ function cachedImage(mediaId, directory, label, categories, res) {
     `SELECT content_sha256 FROM attachments
      WHERE media_id=? AND category IN (${placeholders}) LIMIT 1`
   ).get(mediaId, ...categories);
-  if (!info) return fail(res, 404, "Image not found");
+  if (!info || isDeleted(info.content_sha256)) return fail(res, 404, "Image not found");
   const path = join(directory, `${info.content_sha256}.webp`);
   if (!existsSync(path) || !statSync(path).size) {
     return fail(res, 404, `${label} has not been prebuilt`);
@@ -198,10 +224,12 @@ function hydrateMessages(ids) {
                       AND lower(coalesce(mp.content_type,'')) LIKE 'image/%')) is_sticker
      FROM message_parts mp LEFT JOIN media m ON m.id=mp.media_id
      WHERE mp.message_id IN (${placeholders})
+       ${hasPurgedParts() ? "AND mp.id NOT IN (SELECT part_id FROM purged_parts)" : ""}
        AND lower(coalesce(mp.content_type,'')) != 'application/smil'
        AND lower(coalesce(mp.filename,'')) NOT LIKE '%.pluginpayloadattachment'
      ORDER BY mp.message_id,mp.sequence,mp.id`
   ).all(...ids)) {
+    if (isDeleted(part.content_sha256)) continue;
     byId.get(part.message_id)?.parts.push(part);
   }
   for (const reaction of databases.archive.prepare(
@@ -235,6 +263,7 @@ function hydrateMessages(ids) {
         OR (se.target_message_id IS NULL AND se.sticker_message_id IN (${placeholders}))
      ORDER BY se.id`
   ).all(...ids, ...ids)) {
+    if (isDeleted(stickerEvent.content_sha256)) continue;
     const owner = stickerEvent.target_message_id || stickerEvent.sticker_message_id;
     byId.get(owner)?.stickers.push(stickerEvent);
   }
@@ -482,12 +511,13 @@ function attachments(url, res) {
     `SELECT * FROM attachments ${where}
      ORDER BY timestamp_ms DESC,part_id DESC ${catalog ? "" : "LIMIT ?"}`
   ).all(...params);
-  if (catalog) return json(res, { items: rows, next: null });
+  const visible = (items) => items.filter((item) => !isDeleted(item.content_sha256));
+  if (catalog) return json(res, { items: visible(rows), next: null });
   const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
   const last = rows.at(-1);
   return json(res, {
-    items: rows,
+    items: visible(rows),
     next: hasMore && last
       ? { beforeMs: last.timestamp_ms, beforePart: last.part_id }
       : null,
@@ -496,7 +526,7 @@ function attachments(url, res) {
 
 async function media(id, req, res) {
   const info = databases.archive.prepare(
-    `SELECT m.byte_size,m.detected_content_type,
+    `SELECT m.byte_size,m.detected_content_type,m.content_sha256,
       (SELECT mp.content_type FROM message_parts mp
        WHERE mp.media_id=m.id ORDER BY mp.id LIMIT 1) declared_type,
       (SELECT mp.filename FROM message_parts mp
@@ -504,7 +534,7 @@ async function media(id, req, res) {
        ORDER BY mp.id LIMIT 1) filename
      FROM media m WHERE m.id=?`
   ).get(id);
-  if (!info) return fail(res, 404, "Attachment not found");
+  if (!info || isDeleted(info.content_sha256)) return fail(res, 404, "Attachment not found");
   const total = info.byte_size;
   let start = 0;
   let end = total - 1;
@@ -566,6 +596,50 @@ async function media(id, req, res) {
   });
 }
 
+async function readJson(req, limit = 256 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("Request body is too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+}
+
+async function requestPurge(req, res) {
+  // A JSON body and a custom header force a CORS preflight, which this
+  // server never approves, so no other website can trigger a deletion.
+  if (req.headers["x-textview-purge"] !== "1" ||
+      !String(req.headers["content-type"] || "").startsWith("application/json")) {
+    return fail(res, 403, "Deletion requests must come from TextView");
+  }
+  const origin = req.headers.origin;
+  if (origin && new URL(origin).host !== req.headers.host) {
+    return fail(res, 403, "Deletion requests must come from TextView");
+  }
+  let body;
+  try {
+    body = await readJson(req);
+  } catch (error) {
+    return fail(res, 400, error.message);
+  }
+  const ids = [...new Set((body.media_ids || []).map(Number))]
+    .filter(Number.isSafeInteger).slice(0, 20000);
+  if (!ids.length) return fail(res, 400, "No attachments were selected");
+  const lookup = databases.archive.prepare(
+    "SELECT content_sha256,byte_size FROM media WHERE id=?"
+  );
+  const found = ids.map((id) => lookup.get(id)).filter(Boolean);
+  if (!found.length) return fail(res, 404, "Those attachments no longer exist");
+  purgeQueue.add(found);
+  startPurge();
+  // Ask the browser to drop cached copies of thumbnails and originals.
+  return json(res, { queued: found.length, ...purgeQueue.status() }, 202, {
+    "clear-site-data": '"cache"',
+  });
+}
+
 const types = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -610,6 +684,9 @@ function staticFile(pathname, res) {
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/api/purge" && req.method === "POST") {
+      return await requestPurge(req, res);
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       return fail(res, 405, "Method not allowed");
     }
@@ -625,6 +702,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/conversations") return conversations(url, res);
     if (url.pathname === "/api/search") return search(url, res);
     if (url.pathname === "/api/attachments") return attachments(url, res);
+    if (url.pathname === "/api/purge") return json(res, purgeQueue.status());
     if (url.pathname === "/api/health") {
       return json(res, {
         ok: true,
@@ -665,4 +743,7 @@ server.listen(port, host, () => {
   console.log(`TextView listening at http://${host}:${port}`);
 });
 
-server.on("close", () => databases.close());
+server.on("close", () => {
+  databases.close();
+  purgeQueue.close();
+});

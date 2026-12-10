@@ -192,6 +192,18 @@ def main() -> None:
         ),
     }
 
+    if scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='purged_parts'"):
+        # Deleted attachments must stay deleted: no purged part may point at
+        # bytes again, and no stored blob may carry a purged content hash.
+        invariants["purged_parts_with_media"] = scalar(
+            db, "SELECT count(*) FROM message_parts p JOIN purged_parts x "
+                "ON x.part_id=p.id WHERE p.media_id IS NOT NULL"
+        )
+        invariants["purged_media_still_stored"] = scalar(
+            db, "SELECT count(*) FROM media m JOIN media_purges x "
+                "ON x.content_sha256=m.content_sha256"
+        )
+
     deep = hash_media(db) if args.deep else {"performed": False}
     if args.deep:
         deep["performed"] = True

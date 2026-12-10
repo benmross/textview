@@ -25,6 +25,13 @@ log() { echo "[$(date '+%F %T')] $*"; }
 
 cd "$ROOT" || { log "cannot cd to $ROOT"; exit 1; }
 
+# One writer at a time: tools/purge_media.py takes the same lock while it
+# deletes attachments, so a sync never re-imports something mid-deletion.
+exec 9>"$ROOT/.writer.lock"
+if ! flock -w 3000 9; then
+  log "another TextView writer held the lock for 50 minutes; try again next hour"; exit 1
+fi
+
 if ! ssh "${SSHOPT[@]}" "$MAC" true 2>/dev/null; then
   # A closed laptop is the normal case, not a failure. Exit clean so the timer
   # does not raise an alarm every hour the lid is shut.
@@ -40,8 +47,17 @@ rsync -e "ssh ${SSHOPT[*]}" -a "$MAC:/tmp/textview-sync.db" "$WORK/chat-live.db"
 ssh "${SSHOPT[@]}" "$MAC" 'rm -f /tmp/textview-sync.db' 2>/dev/null
 
 log "syncing attachments"
-rsync -e "ssh ${SSHOPT[*]}" -a --quiet "$MAC:Library/Messages/Attachments/"   "$WORK/Attachments/"   2>/dev/null
-rsync -e "ssh ${SSHOPT[*]}" -a --quiet "$MAC:Library/Messages/StickerCache/" "$WORK/StickerCache/" 2>/dev/null
+# Attachments the owner deleted in TextView are never downloaded again.
+excludes() {
+  local list="$ROOT/purged-rsync-excludes-$1.txt"
+  [ -s "$list" ] && printf -- '--exclude-from=%s' "$list"
+}
+rsync -e "ssh ${SSHOPT[*]}" -a --quiet $(excludes Attachments) "$MAC:Library/Messages/Attachments/"   "$WORK/Attachments/"   2>/dev/null
+rsync -e "ssh ${SSHOPT[*]}" -a --quiet $(excludes StickerCache) "$MAC:Library/Messages/StickerCache/" "$WORK/StickerCache/" 2>/dev/null
+# A deleted attachment can reach the Mac under a new path (a re-sent photo).
+# Remove it by content before anything is archived or imported.
+python3 "$ROOT/tools/purge_media.py" scrub-mirror --work "$WORK" || {
+  log "could not remove deleted attachments from the mirror; refusing to archive or import"; exit 1; }
 
 log "archiving source checkpoint and newly observed assets"
 python3 "$ROOT/tools/source_archive.py" --archive "$SOURCE_ARCHIVE" --workers 2 sync --work "$WORK" || {

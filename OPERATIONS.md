@@ -13,6 +13,9 @@ journalctl --user -u textview-user.service -n 100 --no-pager
 journalctl --user -u textview-imessage-sync.service -n 100 --no-pager
 ```
 
+`textview-purge.service` is started by the viewer when attachments are
+deleted; see "Deleting attachments" below.
+
 `textview-user.service` serves localhost port 8787. Tailscale exposes that
 listener to the private tailnet. `textview-imessage-sync.timer` performs the
 hourly Mac sync; `textview-health.timer` checks responsiveness every minute.
@@ -136,8 +139,41 @@ documented rather than synthesized.
   it does not reboot the host or mutate the database.
 - `textview-index.db`, `data/thumbnails`, `data/previews`, `data/audio`, and
   `data/stickers` are
-  rebuildable. `messages.db`, source files, contact data, and import evidence
-  are not disposable.
+  rebuildable. `messages.db`, source files, contact data, import evidence and
+  `purged-media.json` are not disposable.
+
+## Deleting attachments
+
+Deletion starts in the viewer (Delete in the fullscreen view, or Select in a
+gallery) and finishes in `textview-purge.service`:
+
+```bash
+systemctl --user status textview-purge.service
+journalctl --user -u textview-purge.service -n 100 --no-pager
+python3 tools/purge_media.py status
+```
+
+Install the unit like the others:
+
+```bash
+ln -sf ~/Documents/textview/deploy/textview-purge.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+```
+
+A failed purge stays in `purge-queue.db` as `failed`, keeps the attachment
+hidden, and is retried by the next deletion or by
+`systemctl --user start textview-purge.service`. The phases are the
+databases, derivatives and Mac mirror, the app index, the source archive
+(about three minutes to read the XML exports, plus a rewrite of each export
+that contained a deleted payload), then a sweep of `/mnt` and the home
+directory that can take half an hour on the large drive.
+
+Database copies are found by `DEFAULT_DATABASE_COPIES` in
+`tools/purge_media.py` plus `TEXTVIEW_DATABASE_COPIES` (an `os.pathsep`
+separated list of globs). After a full rebuild, `rebuild_full.sh` runs
+`purge_media.py reapply` so the rebuilt database records the same deletions.
+`purged-media.json` lists hashes and part identities only; losing it would let
+a sync from a device that still holds a deleted file restore it.
 
 ## Repository hygiene
 

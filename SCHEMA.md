@@ -341,6 +341,17 @@ WHERE message_search MATCH 'vacation photos'
 ORDER BY m.timestamp_ms DESC;
 ```
 
+### `media_purges` and `purged_parts`
+
+Attachments the owner deleted. `media_purges` holds each deleted content hash,
+its size and when it was purged; the `media` row itself is gone.
+`purged_parts` lists every `message_parts` row whose attachment was deleted.
+Those parts keep their filename and metadata as provenance with `media_id`
+NULL, and the viewer omits them instead of showing an unavailable attachment.
+`source_parts.media_id` is cleared for the same media. `finalize_archive.py`
+requires that no purged part points at media again and that no stored blob
+carries a purged hash. See "Attachment deletion" in `ARCHITECTURE.md`.
+
 ### `import_stats`
 
 Materialized audit counts such as source and logical messages, duplicates,

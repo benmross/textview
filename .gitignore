@@ -41,3 +41,11 @@ test-screenshots/
 # The owner's message-specific repair rules and own number (see
 # tools/local_overrides.py). Real conversation text: never published.
 local_overrides.json
+
+# Attachment deletion: the queue, the record of deleted hashes, and the rsync
+# exclude lists derived from it. Local state, never published.
+purged-media.json
+.purged-media.*
+purged-rsync-excludes-*.txt
+.writer.lock
+*.purging

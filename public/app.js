@@ -17,6 +17,8 @@ const state = {
     windowStart: 0,
   },
   viewer: { items: [], index: -1, touchStartX: null },
+  selection: { active: false, parts: new Set() },
+  purgeWatch: null,
   inGlobalSearch: false,
 };
 
@@ -62,6 +64,17 @@ const els = {
   previousAttachment: $("#previousAttachment"),
   nextAttachment: $("#nextAttachment"),
   showInConversation: $("#showInConversation"),
+  deleteAttachment: $("#deleteAttachment"),
+  galleryStatus: $("#galleryStatus"),
+  selectGallery: $("#selectGallery"),
+  gallerySelection: $("#gallerySelection"),
+  cancelSelection: $("#cancelSelection"),
+  selectionCount: $("#selectionCount"),
+  selectAll: $("#selectAll"),
+  deleteSelected: $("#deleteSelected"),
+  deleteDialog: $("#deleteDialog"),
+  deleteTitle: $("#deleteTitle"),
+  deleteBody: $("#deleteBody"),
   toast: $("#toast"),
 };
 
@@ -135,11 +148,11 @@ const mediaUrl = (kind, item) => {
   return `/api/${kind}/${item.media_id}${version}`;
 };
 
-function toast(message) {
+function toast(message, duration = 2600) {
   els.toast.textContent = message;
   els.toast.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { els.toast.hidden = true; }, 2600);
+  toast.timer = setTimeout(() => { els.toast.hidden = true; }, duration);
 }
 
 function conversationCard(item) {
@@ -204,12 +217,12 @@ function attachment(part) {
   const source = mediaUrl("media", part);
   const thumbnail = mediaUrl("thumbnail", part);
   if (type.startsWith("image/")) {
-    return `<button class="attachment" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}">
+    return `<button class="attachment" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}" data-hash="${escapeHtml(part.content_sha256 || "")}">
       <img src="${thumbnail}" data-original="${source}" alt="${escapeHtml(name)}" loading="lazy" decoding="async">
     </button>`;
   }
   if (type.startsWith("video/")) {
-    return `<button class="attachment" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}">
+    return `<button class="attachment" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}" data-hash="${escapeHtml(part.content_sha256 || "")}">
       <img src="${thumbnail}" data-gallery-thumbnail alt="${escapeHtml(name)}" loading="lazy" decoding="async">
       <span class="attachment-play">▶</span>
     </button>`;
@@ -220,10 +233,10 @@ function attachment(part) {
       <span class="audio-note">${musicIcon}</span>
       <audio controls preload="none" src="${audioSource}"></audio>
       <button class="audio-expand" data-view="${source}" data-type="${escapeHtml(type)}"
-        data-part="${part.id}" aria-label="Open audio in fullscreen">↗</button>
+        data-part="${part.id}" data-hash="${escapeHtml(part.content_sha256 || "")}" aria-label="Open audio in fullscreen">↗</button>
     </div>`;
   }
-  return `<button class="attachment attachment-file" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}">
+  return `<button class="attachment attachment-file" data-view="${source}" data-type="${escapeHtml(type)}" data-part="${part.id}" data-hash="${escapeHtml(part.content_sha256 || "")}">
     <span><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg>
     <strong>${escapeHtml(name)}</strong><small>${escapeHtml(type || "File")} · ${bytes(part.byte_size)}</small></span>
   </button>`;
@@ -574,10 +587,12 @@ function galleryItem(item) {
   } else {
     preview = `<span class="gallery-item-file"><strong>${escapeHtml(name)}</strong><small>${bytes(item.byte_size)}</small></span>`;
   }
-  return `<button class="gallery-item" data-view="${source}" data-type="${escapeHtml(type)}"
+  const selected = state.selection.parts.has(item.part_id);
+  return `<button class="gallery-item${selected ? " selected" : ""}" data-view="${source}" data-type="${escapeHtml(type)}"
       data-conversation="${item.conversation_id}" data-message="${item.message_id}"
-      data-part="${item.part_id}">
+      data-part="${item.part_id}" aria-pressed="${selected}">
     ${preview}
+    <span class="gallery-check" aria-hidden="true"></span>
     <span class="gallery-caption">${escapeHtml(item.conversation_title)} · ${formatListTime(item.timestamp_ms)}</span>
   </button>`;
 }
@@ -803,6 +818,168 @@ async function showViewerMessage() {
   await openConversation(item.conversation_id, item.message_id);
 }
 
+const nouns = {
+  image: ["photo", "photos"], video: ["video", "videos"],
+  audio: ["audio message", "audio messages"], file: ["file", "files"],
+};
+
+function describe(items) {
+  const categories = new Set(items.map((item) => item.category));
+  const [one, many] = categories.size === 1
+    ? nouns[[...categories][0]] || ["attachment", "attachments"]
+    : ["attachment", "attachments"];
+  return items.length === 1 ? `this ${one}` : `${items.length.toLocaleString()} ${many}`;
+}
+
+function confirmDelete(items) {
+  const what = describe(items);
+  els.deleteTitle.textContent = `Delete ${what} permanently?`;
+  els.deleteBody.textContent = "TextView removes " +
+    (items.length === 1 ? "it" : "them") +
+    " from its database, every message backup on this server and any identical " +
+    "copy elsewhere on the server's drives, including the same file in other " +
+    "conversations. This cannot be undone.";
+  els.deleteDialog.returnValue = "";
+  els.deleteDialog.showModal();
+  return new Promise((resolve) => {
+    els.deleteDialog.addEventListener("close", () => {
+      resolve(els.deleteDialog.returnValue === "delete");
+    }, { once: true });
+  });
+}
+
+async function deleteAttachments(items) {
+  if (!items.length || !(await confirmDelete(items))) return false;
+  const response = await fetch("/api/purge", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-textview-purge": "1" },
+    body: JSON.stringify({ media_ids: [...new Set(items.map((item) => item.media_id))] }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || `Deletion failed (${response.status})`);
+  const hashes = new Set(items.map((item) => item.content_sha256));
+  const keep = (item) => !hashes.has(item.content_sha256);
+  state.gallery.items = state.gallery.items.filter(keep);
+  state.viewer.items = state.viewer.items.filter(keep);
+  for (const node of els.messages.querySelectorAll("[data-hash]")) {
+    if (hashes.has(node.dataset.hash)) {
+      (node.closest(".attachment-audio") || node).remove();
+    }
+  }
+  state.selection.parts.clear();
+  if (!els.gallery.hidden) renderGalleryWindow();
+  toast(`Deleting ${describe(items).replace(/^this /, "1 ")}. ` +
+    "It is hidden now; the backups are cleaned in the background.", 5000);
+  watchPurge();
+  return true;
+}
+
+function showPurgeStatus(text) {
+  els.galleryStatus.hidden = !text;
+  els.galleryStatus.textContent = text || "";
+}
+
+function watchPurge() {
+  clearTimeout(state.purgeWatch);
+  const poll = async () => {
+    let status;
+    try {
+      status = await api("/api/purge");
+    } catch {
+      state.purgeWatch = setTimeout(poll, 15000);
+      return;
+    }
+    const active = status.counts.pending + status.counts.running;
+    if (active) {
+      showPurgeStatus(`Deleting ${active.toLocaleString()}: ${status.phase || "waiting to start"}`);
+      state.purgeWatch = setTimeout(poll, 8000);
+      return;
+    }
+    showPurgeStatus("");
+    if (status.counts.failed) {
+      toast(`Deletion stopped with an error: ${status.last_error}. ` +
+        "Deleting anything again retries it.", 9000);
+      return;
+    }
+    const report = status.last_report;
+    if (!report) return;
+    let message = "Deleted from TextView, its backups and the original message exports.";
+    if (report.other_copies_deleted) {
+      message += ` Also removed ${report.other_copies_deleted} identical copies elsewhere on the server.`;
+    }
+    if (report.left_in_photo_library) {
+      message += ` ${report.left_in_photo_library} copies are in your photo library; delete them there.`;
+    }
+    toast(message, 9000);
+  };
+  poll();
+}
+
+function setSelecting(active) {
+  state.selection.active = active;
+  state.selection.parts.clear();
+  els.gallery.classList.toggle("selecting", active);
+  els.gallerySelection.hidden = !active;
+  els.galleryFilters.hidden = active;
+  els.selectGallery.hidden = active;
+  updateSelection();
+  renderGalleryWindow();
+}
+
+function updateSelection() {
+  const count = state.selection.parts.size;
+  els.selectionCount.textContent = count
+    ? `${count.toLocaleString()} selected` : "Select attachments";
+  els.deleteSelected.disabled = !count;
+}
+
+els.selectGallery.addEventListener("click", () => setSelecting(true));
+els.cancelSelection.addEventListener("click", () => setSelecting(false));
+els.selectAll.addEventListener("click", async () => {
+  const gallery = state.gallery;
+  try {
+    if (gallery.next) {
+      els.galleryLoading.hidden = false;
+      gallery.items = await attachmentCatalog(gallery.conversation, gallery.type);
+      gallery.next = null;
+    }
+    const everything = gallery.items.length &&
+      gallery.items.every((item) => state.selection.parts.has(item.part_id));
+    state.selection.parts = everything
+      ? new Set() : new Set(gallery.items.map((item) => item.part_id));
+    updateSelection();
+    renderGalleryWindow();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    els.galleryLoading.hidden = true;
+  }
+});
+els.deleteSelected.addEventListener("click", async () => {
+  const items = state.gallery.items.filter((item) => state.selection.parts.has(item.part_id));
+  try {
+    if (await deleteAttachments(items)) setSelecting(false);
+  } catch (error) {
+    toast(error.message, 6000);
+  }
+});
+els.deleteAttachment.addEventListener("click", async () => {
+  const item = state.viewer.items[state.viewer.index];
+  if (!item) return;
+  try {
+    if (!(await deleteAttachments([item]))) return;
+  } catch (error) {
+    toast(error.message, 6000);
+    return;
+  }
+  if (!state.viewer.items.length) {
+    els.closeViewer.click();
+    return;
+  }
+  state.viewer.index = Math.min(state.viewer.index, state.viewer.items.length - 1);
+  renderViewer();
+});
+
 els.list.addEventListener("click", (event) => {
   const conversation = event.target.closest(".conversation");
   if (conversation) openConversation(Number(conversation.dataset.id));
@@ -874,7 +1051,10 @@ els.globalAttachments.addEventListener("click", () => openGallery());
 els.threadAttachments.addEventListener("click", () => {
   if (state.active) openGallery(state.active);
 });
-els.closeGallery.addEventListener("click", () => { els.gallery.hidden = true; });
+els.closeGallery.addEventListener("click", () => {
+  if (state.selection.active) setSelecting(false);
+  els.gallery.hidden = true;
+});
 els.galleryFilters.addEventListener("click", (event) => {
   const button = event.target.closest("[data-type]");
   if (!button) return;
@@ -900,6 +1080,15 @@ window.addEventListener("resize", () => {
 });
 els.galleryGrid.addEventListener("click", (event) => {
   const item = event.target.closest("[data-view]");
+  if (item && state.selection.active) {
+    const part = Number(item.dataset.part);
+    if (!state.selection.parts.delete(part)) state.selection.parts.add(part);
+    const selected = state.selection.parts.has(part);
+    item.classList.toggle("selected", selected);
+    item.setAttribute("aria-pressed", String(selected));
+    updateSelection();
+    return;
+  }
   if (item) openViewerForPart(
     item.dataset.part, state.gallery.conversation, state.gallery.type
   );
@@ -922,7 +1111,7 @@ els.viewerContent.addEventListener("touchend", (event) => {
   state.viewer.touchStartX = null;
 }, { passive: true });
 document.addEventListener("keydown", (event) => {
-  if (els.viewer.hidden) return;
+  if (els.viewer.hidden || els.deleteDialog.open) return;
   if (event.key === "ArrowLeft") moveViewer(-1);
   else if (event.key === "ArrowRight") moveViewer(1);
   else if (event.key === "Escape") els.closeViewer.click();
@@ -955,6 +1144,10 @@ else if (matchMedia("(prefers-color-scheme: dark)").matches) {
 }
 els.clearSearch.style.visibility = "hidden";
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/service-worker.js");
+// Resume progress reporting if a deletion is still running from earlier.
+api("/api/purge").then((status) => {
+  if (status.counts.pending + status.counts.running) watchPurge();
+}).catch(() => {});
 function openHashRoute() {
   const id = Number(location.hash.match(/conversation=(\d+)/)?.[1]);
   const message = Number(location.hash.match(/message=(\d+)/)?.[1]);

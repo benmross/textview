@@ -9,6 +9,7 @@ import argparse, hashlib, json, os, re, sqlite3, sys, datetime
 from local_overrides import IMESSAGE_SOURCE_HOST
 
 from attachment_resolution import choose_fallback
+from purge_registry import ensure_schema as ensure_purge_schema, purged_hashes
 
 from imessage_semantics import (
     associated_type, clean_text, effective_direction, fully_unsent,
@@ -269,6 +270,9 @@ def main():
         return pid
 
     mcache = {}
+    # Attachments the owner deleted stay deleted even when a device still has them.
+    purged = purged_hashes()
+    ensure_purge_schema(db)
     def store_media(path):
         try:
             with open(path, "rb") as f: data = f.read()
@@ -278,6 +282,7 @@ def main():
             # storing them would dedupe every stub onto one empty blob.
             return None, 0
         sha = hashlib.sha256(data).hexdigest()
+        if sha in purged: return None, None
         if sha in mcache: return mcache[sha], len(data)
         # Raw iMessage attachments use their byte hash as both hashes. Match
         # either column so an identical payload already imported from an
@@ -301,7 +306,8 @@ def main():
         row[0] for row in db.execute(
             "select distinct s.source_ordinal from message_sources s "
             "join message_parts p on p.message_id=s.message_id "
-            "where s.backup_id=? and p.media_id is null and p.filename is not null",
+            "where s.backup_id=? and p.media_id is null and p.filename is not null "
+            "and p.id not in (select part_id from purged_parts)",
             (backup_id,),
         )
     }

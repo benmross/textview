@@ -10,6 +10,7 @@ their attachments are backfilled if the archive lacks the bytes.
 from __future__ import annotations
 import argparse, hashlib, json, os, re, sqlite3, struct, sys, datetime
 
+from purge_registry import purged_hashes
 from imessage_semantics import (
     associated_type, clean_text, effective_direction, is_reaction_add,
     reaction_label, semantic_presentation,
@@ -127,6 +128,8 @@ def main():
         pcache[canon] = pid
         return pid
 
+    purged = purged_hashes()
+
     def store_blob(bid):
         if bid is None or bid < 0 or bid >= len(blobs): return None
         off, ln = blobs[bid]
@@ -134,6 +137,7 @@ def main():
         if not data: return None
         if len(data) == 0: return None
         sha = hashlib.sha256(data).hexdigest()
+        if sha in purged: return None
         r = db.execute(
             "select id from media where encoded_sha256=? or content_sha256=? "
             "order by id limit 1", (sha, sha)

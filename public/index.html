@@ -9,9 +9,9 @@
   <meta name="apple-mobile-web-app-title" content="TextView">
   <meta name="format-detection" content="telephone=no">
   <title>TextView</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=15">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=15">
-  <link rel="stylesheet" href="/styles.css?v=15">
+  <link rel="manifest" href="/manifest.webmanifest?v=16">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=16">
+  <link rel="stylesheet" href="/styles.css?v=16">
 </head>
 <body>
   <div id="app">
@@ -93,6 +93,7 @@
         <span id="viewerMeta"></span>
       </div>
       <button id="showInConversation">Show in conversation</button>
+      <button id="deleteAttachment" class="danger">Delete</button>
     </footer>
   </div>
   <section class="gallery" id="gallery" hidden>
@@ -100,8 +101,12 @@
       <div>
         <p class="eyebrow">Your attachments</p>
         <h2 id="galleryTitle">All attachments</h2>
+        <p class="gallery-status" id="galleryStatus" hidden></p>
       </div>
-      <button class="icon-button" id="closeGallery" aria-label="Close attachments">×</button>
+      <div class="gallery-actions">
+        <button class="text-button" id="selectGallery">Select</button>
+        <button class="icon-button" id="closeGallery" aria-label="Close attachments">×</button>
+      </div>
     </header>
     <nav class="gallery-filters" id="galleryFilters" aria-label="Attachment types">
       <button class="active" data-type="all">All</button>
@@ -114,8 +119,25 @@
       <div class="gallery-grid" id="galleryGrid"></div>
       <div class="gallery-loading" id="galleryLoading" hidden>Loading…</div>
     </div>
+    <footer class="gallery-selection" id="gallerySelection" hidden>
+      <button id="cancelSelection">Cancel</button>
+      <span id="selectionCount">Select attachments</span>
+      <button id="selectAll">Select all</button>
+      <button id="deleteSelected" class="danger" disabled>Delete</button>
+    </footer>
   </section>
+  <dialog class="confirm" id="deleteDialog">
+    <form method="dialog">
+      <h2 id="deleteTitle">Delete permanently?</h2>
+      <p id="deleteBody"></p>
+      <p class="confirm-note">Copies on your phone, your Mac or in cloud services are not touched. Delete them there as well.</p>
+      <div class="confirm-actions">
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="delete" class="danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
-  <script type="module" src="/app.js?v=15"></script>
+  <script type="module" src="/app.js?v=16"></script>
 </body>
 </html>
