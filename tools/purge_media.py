@@ -68,7 +68,9 @@ DEFAULT_DATABASE_COPIES = (
     "/mnt/Backups/textview-rollback/messages.db*",
     "/mnt/Backups/messages.db*",
 )
-DEFAULT_SWEEP_ROOTS = ("/mnt", str(Path.home()))
+DEFAULT_SWEEP_ROOTS = tuple(
+    os.environ.get("TEXTVIEW_SWEEP_ROOTS", "").split(os.pathsep)
+    if os.environ.get("TEXTVIEW_SWEEP_ROOTS") else ("/mnt", str(Path.home())))
 SWEEP_PRUNE_NAMES = (".git", "node_modules", "__pycache__", ".venv")
 OUTSIDE_THIS_MACHINE = (
     "The phone's Messages app (with Messages in iCloud, deleting there also "

@@ -23,7 +23,11 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat
 
 
-DEFAULT_ARCHIVE = Path("/mnt/Backups/message-sources")
+DEFAULT_ARCHIVE = Path(os.environ.get("MESSAGE_SOURCE_ARCHIVE", "/mnt/Backups/message-sources"))
+# The archive must live under this directory, on a mounted drive. Override both
+# when the archive is not on /mnt.
+BACKUP_ROOT = Path(os.environ.get("TEXTVIEW_BACKUP_ROOT", "/mnt/Backups"))
+BACKUP_MOUNT = Path(os.environ.get("TEXTVIEW_BACKUP_MOUNT", "/mnt"))
 DEFAULT_WORK = Path(__file__).resolve().parents[1] / "imessage-import"
 DATA_DIRECTORIES = (
     "android",
@@ -67,11 +71,11 @@ def atomic_text(path: Path, text: str) -> None:
 
 def require_archive(archive: Path) -> None:
     resolved = archive.resolve()
-    backup_root = Path("/mnt/Backups").resolve()
+    backup_root = BACKUP_ROOT.resolve()
     if resolved != backup_root and backup_root not in resolved.parents:
         raise RuntimeError(f"refusing archive path outside {backup_root}: {resolved}")
-    if not os.path.ismount("/mnt"):
-        raise RuntimeError("/mnt is not mounted; refusing to write to the root filesystem")
+    if not os.path.ismount(BACKUP_MOUNT):
+        raise RuntimeError(f"{BACKUP_MOUNT} is not mounted; refusing to write to the root filesystem")
     if not archive.is_dir():
         raise RuntimeError(f"archive directory does not exist: {archive}")
 
